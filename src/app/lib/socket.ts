@@ -15,10 +15,24 @@ interface SocketUserData {
 
 let ioInstance: Server | null = null;
 
-const getAllowedOrigins = (): string[] =>
-	[config.frontend_url, "https://health-care-frontend-inky.vercel.app"].filter(
-		Boolean,
-	) as string[];
+const getAllowedOrigins = (): string[] => {
+	const configuredOrigins = (config.frontend_url || "")
+		.split(",")
+		.map((origin) => origin.trim())
+		.filter(Boolean);
+	const devOrigins =
+		config.node_env !== "production"
+			? ["http://localhost:3000", "http://127.0.0.1:3000"]
+			: [];
+
+	return Array.from(
+		new Set([
+			...configuredOrigins,
+			"https://health-care-frontend-inky.vercel.app",
+			...devOrigins,
+		]),
+	);
+};
 
 const parseCookieToken = (cookieHeader?: string): string | null => {
 	if (!cookieHeader) {

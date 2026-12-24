@@ -605,12 +605,16 @@ describe("All 47 Express HTTP Routes End-to-End (Mocked External I/O)", () => {
 		assert.equal(me.status, 200);
 		assert.ok(((await me.json()) as { data: { doctors: unknown } }).data.doctors);
 
-		// 5. refresh-token
+		// 5. refresh-token (cookie + body fallback)
 		assert.equal((await req("POST", "/api/v1/auth/refresh-token")).status, 401);
 		const rt = await req("POST", "/api/v1/auth/refresh-token", {
 			cookie: `refreshToken=${refreshToken}`,
 		});
 		assert.equal(rt.status, 200);
+		const rtBody = await req("POST", "/api/v1/auth/refresh-token", {
+			body: { refreshToken },
+		});
+		assert.equal(rtBody.status, 200);
 
 		// 6. google
 		assert.equal((await req("POST", "/api/v1/auth/google", { body: {} })).status, 400);

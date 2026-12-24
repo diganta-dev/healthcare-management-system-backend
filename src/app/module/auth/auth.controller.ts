@@ -142,10 +142,15 @@ const getMe = catchAsync(async (req: Request, res: Response) => {
 });
 
 const refreshToken = catchAsync(async (req: Request, res: Response) => {
-	if (!req.cookies.refreshToken) {
+	const incomingRefreshToken =
+		req.cookies?.refreshToken ||
+		(typeof req.body?.refreshToken === "string"
+			? req.body.refreshToken.trim()
+			: "");
+	if (!incomingRefreshToken) {
 		throw new AppError(httpStatus.UNAUTHORIZED, "Refresh token is missing");
 	}
-	const result = await AuthService.refreshToken(req.cookies.refreshToken);
+	const result = await AuthService.refreshToken(incomingRefreshToken);
 	const { accessToken, refreshToken: newRefreshToken } = result;
 
 	res.cookie("accessToken", accessToken, {

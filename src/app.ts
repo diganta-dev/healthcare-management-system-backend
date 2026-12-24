@@ -11,10 +11,24 @@ import { globalErrorHandler } from "./app/middleware/globalErrorHandler";
 import { notFound } from "./app/middleware/notFound";
 import { router } from "./app/router";
 
-export const getAllowedOrigins = (): string[] =>
-	[config.frontend_url, "https://health-care-frontend-inky.vercel.app"].filter(
-		Boolean,
-	) as string[];
+export const getAllowedOrigins = (): string[] => {
+	const configuredOrigins = (config.frontend_url || "")
+		.split(",")
+		.map((origin) => origin.trim())
+		.filter(Boolean);
+	const devOrigins =
+		config.node_env !== "production"
+			? ["http://localhost:3000", "http://127.0.0.1:3000"]
+			: [];
+
+	return Array.from(
+		new Set([
+			...configuredOrigins,
+			"https://health-care-frontend-inky.vercel.app",
+			...devOrigins,
+		]),
+	);
+};
 
 export const isAllowedOrigin = (origin?: string): boolean =>
 	!origin || getAllowedOrigins().includes(origin);
