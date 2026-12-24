@@ -57,14 +57,14 @@
 
       <p style="margin-top:30px; color:#4b5563;">
         Best regards,<br />
-        <strong>Your Application Team</strong>
+        <strong><%= typeof appName !== "undefined" && appName ? appName : "PH Healthcare System" %> Team</strong>
       </p>
     </div>
 
     <!-- Footer -->
     <div style="background:#f9fafb; padding:20px; text-align:center;">
       <p style="margin:0; color:#9ca3af; font-size:13px;">
-        © <%= new Date().getFullYear() %> Your Application. All rights reserved.
+        © <%= new Date().getFullYear() %> <%= typeof appName !== "undefined" && appName ? appName : "PH Healthcare System" %>. All rights reserved.
       </p>
     </div>
 

@@ -1,59 +1,57 @@
 import z from "zod";
 
+const emailSchema = z
+	.email("follow the email format")
+	.transform((val) => val.trim().toLowerCase());
+
+const passwordSchema = z
+	.string()
+	.min(8, "Password must be at least 8 characters")
+	.max(64, "Password must be at most 64 characters")
+	.regex(/[a-z]/, "Password must contain at least 1 lowercase letter")
+	.regex(/[A-Z]/, "Password must contain at least 1 uppercase letter")
+	.regex(/[0-9]/, "Password must contain at least 1 number")
+	.regex(/[^A-Za-z0-9]/, "Password must contain at least 1 special character");
+
 const PatientRegistrationZodSchema = z.object({
-	name: z.string("Name must be a string").min(3).max(20),
-	email: z.email("follow the email format"),
-	password: z
-		.string()
-		.min(8, "Password must be at least 8 characters")
-		.max(20, "Password must be at most 20 characters")
-		.regex(/[A-Z]/, "Password must contain at least one uppercase letter")
-		.regex(/[0-9]/, "Password must contain at least one number")
-		.regex(
-			/[^a-zA-Z0-9]/,
-			"Password must contain at least one special character",
-		),
+	name: z.string("Name must be a string").trim().min(3).max(100),
+	email: emailSchema,
+	password: passwordSchema,
 	patient: z
 		.object({
-			contactNumber: z.string().optional(),
+			contactNumber: z.string().trim().optional(),
 		})
 		.optional(),
 });
-const patientValidationZodSchema = z.object({
-	email: z.email("follow the email format"),
-	otp: z.string().length(6),
-});
-const LoginZodSchema = z.object({
-	email: z.email(),
-	password: z
-		.string()
-		.min(8, "Password Must Minimum 8 Characters Long.")
-		.regex(/[a-z]/, "Password must contain atleast 1 Lowercase Letter")
-		.regex(/[A-Z]/, "Password must contain atleast 1 Uppercase Letter")
 
-		.regex(/[0-9]/, "Password must contain atleast 1 Number")
-		.regex(/[^A-Za-z0-9]/, "Password must contain atleast 1 Special Character"),
+const patientValidationZodSchema = z.object({
+	email: emailSchema,
+	otp: z.string().trim().length(6, "OTP must be 6 digits"),
 });
+
+const LoginZodSchema = z.object({
+	email: emailSchema,
+	password: passwordSchema,
+});
+
+const GoogleLoginZodSchema = z.object({
+	idToken: z.string().trim().min(1, "Google ID token is required"),
+});
+
 const ForgotPasswordZodSchema = z.object({
-	email: z.email(),
+	email: emailSchema,
 });
 
 const ResetPasswordZodSchema = z.object({
-	email: z.email(),
-	newPassword: z
-		.string()
-		.min(8, "Password Must Minimum 8 Characters Long.")
-		.regex(/[a-z]/, "Password must contain atleast 1 Lowercase Letter")
-		.regex(/[A-Z]/, "Password must contain atleast 1 Uppercase Letter")
-
-		.regex(/[0-9]/, "Password must contain atleast 1 Number")
-		.regex(/[^A-Za-z0-9]/, "Password must contain atleast 1 Special Character"),
-	otp: z.string().length(6),
+	email: emailSchema,
+	newPassword: passwordSchema,
+	otp: z.string().trim().length(6, "OTP must be 6 digits"),
 });
 
 export const UserValidation = {
 	PatientRegistrationZodSchema,
 	LoginZodSchema,
+	GoogleLoginZodSchema,
 	ForgotPasswordZodSchema,
 	ResetPasswordZodSchema,
 	patientValidationZodSchema,

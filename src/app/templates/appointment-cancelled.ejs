@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Appointment Cancelled</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f7fb; font-family:Arial, Helvetica, sans-serif; color:#1f2937;">
+  <div style="max-width:600px; margin:40px auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 15px rgba(0,0,0,0.08);">
+    <div style="background:#dc2626; padding:28px 30px; text-align:center; color:#ffffff;">
+      <h1 style="margin:0; font-size:24px;">Appointment Cancelled</h1>
+    </div>
+    <div style="padding:32px 30px;">
+      <p style="font-size:16px; margin-top:0;">Dear <strong><%= patientName %></strong>,</p>
+      <p style="font-size:15px; color:#4b5563; line-height:1.6;">
+        Your appointment with <strong>Dr. <%= doctorName %></strong> has been cancelled.
+      </p>
+      <div style="background:#f8fafc; border:1px solid #e5e7eb; border-radius:8px; padding:18px; margin:20px 0;">
+        <p style="margin:6px 0; font-size:14px;"><strong>Appointment ID:</strong> <%= appointmentId %></p>
+        <% if (typeof appointmentTime !== "undefined" && appointmentTime) { %>
+        <p style="margin:6px 0; font-size:14px;"><strong>Scheduled Time:</strong> <%= appointmentTime %></p>
+        <% } %>
+        <p style="margin:6px 0; font-size:14px;">
+          <strong>Refund Status:</strong>
+          <%= isRefunded ? "Refund Processed" : "No Refund Applicable" %>
+        </p>
+        <% if (isRefunded) { %>
+          <% if (typeof refundAmount !== "undefined" && refundAmount) { %>
+          <p style="margin:6px 0; font-size:14px;"><strong>Refund Amount:</strong> <%= refundAmount %> BDT</p>
+          <% } %>
+          <% if (typeof refundTrxId !== "undefined" && refundTrxId) { %>
+          <p style="margin:6px 0; font-size:14px;"><strong>Refund Transaction ID:</strong> <%= refundTrxId %></p>
+          <% } %>
+        <% } %>
+      </div>
+      <p style="font-size:13px; color:#6b7280; line-height:1.6;">
+        If you have any questions about this cancellation or refund, please contact our support team.
+      </p>
+      <p style="margin-top:26px; font-size:14px;">
+        Best regards,<br />
+        <strong><%= typeof appName !== "undefined" && appName ? appName : "PH Healthcare System" %> Team</strong>
+      </p>
+    </div>
+    <div style="background:#f9fafb; padding:16px; text-align:center; font-size:12px; color:#9ca3af;">
+      © <%= new Date().getFullYear() %> <%= typeof appName !== "undefined" && appName ? appName : "PH Healthcare System" %>. All rights reserved.
+    </div>
+  </div>
+</body>
+</html>

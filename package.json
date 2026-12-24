@@ -7,7 +7,7 @@
         "dev": "tsx watch --include .env src/server.ts",
         "build": "tsc",
         "start": "node dist/src/server.js",
-        "test": "echo \"Error: no test specified\" && exit 1",
+        "test": "node --import tsx --test tests/core.test.ts tests/email.test.ts tests/upload-doctor.test.ts tests/pdf-payment.test.ts tests/domain.test.ts tests/socket.test.ts",
         "format:check": "npx @biomejs/biome format ./src",
         "format:fix": "npx @biomejs/biome format --write ./src",
         "lint:check": "npx @biomejs/biome lint ./src",

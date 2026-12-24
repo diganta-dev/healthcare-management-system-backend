@@ -5,7 +5,7 @@ import { ScheduleService } from "./schedule.service";
 
 const createSchedule = catchAsync(async (req, res) => {
 	const user = req.user as RequestUser;
-	const schedule = await ScheduleService.createSchedule(req.body, user.userId);
+	const schedule = await ScheduleService.createSchedule(req.body, user);
 	sendResponse(res, {
 		statusCode: 201,
 		success: true,
@@ -15,26 +15,21 @@ const createSchedule = catchAsync(async (req, res) => {
 });
 
 const getMySchedule = catchAsync(async (req, res) => {
-	const query = req.query;
 	const user = req.user as RequestUser;
-	const result = await ScheduleService.getMySchedule(query, user);
+	const result = await ScheduleService.getMySchedule(req.query, user);
 	sendResponse(res, {
 		statusCode: 200,
 		success: true,
 		message: "Schedules retrieved successfully",
-		meta: {
-			page: result.page,
-			limit: result.limit,
-			total: result.total,
-			totalPages: result.tatalPages,
-		},
+		meta: result.meta,
 		data: result.data,
 	});
 });
 
 const getScheduleById = catchAsync(async (req, res) => {
 	const { id } = req.params as { id: string };
-	const schedule = await ScheduleService.getScheduleById(id);
+	const user = req.user as RequestUser;
+	const schedule = await ScheduleService.getScheduleById(id, user);
 	sendResponse(res, {
 		statusCode: 200,
 		success: true,
@@ -42,39 +37,36 @@ const getScheduleById = catchAsync(async (req, res) => {
 		data: schedule,
 	});
 });
+
 const getAllSchedules = catchAsync(async (req, res) => {
-	const query = req.query;
-	const user = req.user as RequestUser;
-	const result = await ScheduleService.getAllSchedules(query, user);
+	const result = await ScheduleService.getAllSchedules(req.query);
 	sendResponse(res, {
 		statusCode: 200,
 		success: true,
 		message: "Schedules retrieved successfully",
-		data: result,
+		meta: result.meta,
+		data: result.data,
 	});
 });
+
 const getToDaySchedules = catchAsync(async (req, res) => {
 	const result = await ScheduleService.getToDaySchedules(req.query);
 	sendResponse(res, {
 		statusCode: 200,
 		success: true,
 		message: "Today's schedules retrieved successfully",
-		meta: {
-			page: result.page,
-			limit: result.limit,
-			total: result.total,
-			totalPages: result.totalPages,
-		},
+		meta: result.meta,
 		data: result.data,
 	});
 });
+
 const updateSchedule = catchAsync(async (req, res) => {
 	const { id } = req.params as { id: string };
-	const { userId } = req.user as RequestUser;
+	const user = req.user as RequestUser;
 	const updatedSchedule = await ScheduleService.updateSchedule(
 		id,
 		req.body,
-		userId,
+		user,
 	);
 	sendResponse(res, {
 		statusCode: 200,
@@ -83,10 +75,11 @@ const updateSchedule = catchAsync(async (req, res) => {
 		data: updatedSchedule,
 	});
 });
+
 const publishSchedule = catchAsync(async (req, res) => {
 	const { id } = req.params as { id: string };
-	const { userId } = req.user as RequestUser;
-	const publishedSchedule = await ScheduleService.publishSchedule(id, userId);
+	const user = req.user as RequestUser;
+	const publishedSchedule = await ScheduleService.publishSchedule(id, user);
 	sendResponse(res, {
 		statusCode: 200,
 		success: true,
@@ -94,10 +87,11 @@ const publishSchedule = catchAsync(async (req, res) => {
 		data: publishedSchedule,
 	});
 });
+
 const deleteSchedule = catchAsync(async (req, res) => {
 	const { id } = req.params as { id: string };
-	const { userId } = req.user as RequestUser;
-	const deletedSchedule = await ScheduleService.deleteSchedule(id, userId);
+	const user = req.user as RequestUser;
+	const deletedSchedule = await ScheduleService.deleteSchedule(id, user);
 	sendResponse(res, {
 		statusCode: 200,
 		success: true,

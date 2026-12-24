@@ -54,14 +54,18 @@ const getAdminAnalytics = async () => {
 
 	const totalRefundResult = await prisma.payment.aggregate({
 		where: {
-			status: PaymentStatus.PAID,
+			status: PaymentStatus.REFUNDED,
 		},
 		_sum: {
+			refundAmount: true,
 			amount: true,
 		},
 	});
 
-	const totalRefunded = totalRefundResult._sum.amount?.toNumber() || 0;
+	const totalRefunded =
+		totalRefundResult._sum.refundAmount?.toNumber() ??
+		totalRefundResult._sum.amount?.toNumber() ??
+		0;
 
 	const totalRevenueResult = await prisma.payment.aggregate({
 		where: {
@@ -72,8 +76,8 @@ const getAdminAnalytics = async () => {
 		},
 	});
 
-	const totalRevenue =
-		(totalRevenueResult._sum.amount?.toNumber() || 0) - totalRefunded;
+	// PAID payments already exclude REFUNDED rows — do not double-subtract
+	const totalRevenue = totalRevenueResult._sum.amount?.toNumber() ?? 0;
 
 	return {
 		totalDoctors,
@@ -199,12 +203,15 @@ const getDoctorAnalytics = async (user: RequestUser) => {
 			status: PaymentStatus.REFUNDED,
 		},
 		_sum: {
+			refundAmount: true,
 			amount: true,
 		},
 	});
 
 	const totalDoctorRefunded =
-		totalDoctorRefundedResult._sum.amount?.toNumber() || 0;
+		totalDoctorRefundedResult._sum.refundAmount?.toNumber() ??
+		totalDoctorRefundedResult._sum.amount?.toNumber() ??
+		0;
 
 	const totalDoctorEarningsResult = await prisma.payment.aggregate({
 		where: {
@@ -218,9 +225,9 @@ const getDoctorAnalytics = async (user: RequestUser) => {
 		},
 	});
 
+	// PAID payments already exclude REFUNDED rows — do not double-subtract
 	const totalDoctorEarnings =
-		(totalDoctorEarningsResult._sum.amount?.toNumber() || 0) -
-		totalDoctorRefunded;
+		totalDoctorEarningsResult._sum.amount?.toNumber() ?? 0;
 
 	return {
 		totalSchedules,

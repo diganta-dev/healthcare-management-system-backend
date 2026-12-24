@@ -16,9 +16,6 @@ const applyDoctor = catchAsync(async (req, res) => {
 	if (!resumeFile) {
 		throw new AppError(httpStatus.BAD_REQUEST, "Resume file is required");
 	}
-	if (!additionalFiles) {
-		throw new AppError(httpStatus.BAD_REQUEST, "Additional files are required");
-	}
 
 	const applyDoctorResult = await DoctorService.applyDoctor(
 		req.body,
@@ -110,9 +107,19 @@ const getAvailableDoctorToday = catchAsync(async (req, res) => {
 	});
 });
 
+import { GetSinglePublicDoctorProfileZodSchema } from "./doctor.validation";
+
 const getSinglePublicDoctorProfile = catchAsync(async (req, res) => {
-	const doctorId = req.params.doctorId as string;
-	const result = await DoctorService.getSinglePublicDoctorProfile(doctorId);
+	const parsed = GetSinglePublicDoctorProfileZodSchema.safeParse(req.params);
+	if (!parsed.success) {
+		throw new AppError(
+			httpStatus.BAD_REQUEST,
+			parsed.error.issues.map((i) => i.message).join(", "),
+		);
+	}
+	const result = await DoctorService.getSinglePublicDoctorProfile(
+		parsed.data.doctorId,
+	);
 	sendResponse(res, {
 		statusCode: httpStatus.OK,
 		success: true,

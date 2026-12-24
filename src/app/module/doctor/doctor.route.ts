@@ -1,22 +1,28 @@
 import { Router } from "express";
-import { DoctorController } from "./doctor.controller";
-import { upload } from "../../lib/multer";
-import { validateRequest } from "../../middleware/validateRequest";
+import { Role } from "../../../generated/prisma/enums";
+import {
+	uploadDoctorApplicationFiles,
+	uploadImage,
+} from "../../lib/multer";
+import { auth } from "../../middleware/checkAuth";
 import { validateQuery } from "../../middleware/validateQuery";
+import { validateRequest } from "../../middleware/validateRequest";
+import { DoctorController } from "./doctor.controller";
 import {
 	ApplyDoctorZodSchema,
+	ApproveDoctorZodSchema,
+	GetAllDoctorsQueryZodSchema,
 	GetPublicDoctorListZodSchema,
 	UpdateDoctorProfileZodSchema,
+	VerifyDoctorEmailZodSchema,
 } from "./doctor.validation";
-import { auth } from "../../middleware/checkAuth";
-import { Role } from "../../../generated/prisma/browser";
 
 const router = Router();
 
 // ── Public routes ───────────────────────────────────────────────────────────────
 router.post(
 	"/apply-as-doctor",
-	upload.fields([
+	uploadDoctorApplicationFiles.fields([
 		{ name: "resume", maxCount: 1 },
 		{ name: "additionalFiles", maxCount: 5 },
 	]),
@@ -25,6 +31,7 @@ router.post(
 );
 router.post(
 	"/apply-as-doctor/verify-email",
+	validateRequest(VerifyDoctorEmailZodSchema),
 	DoctorController.verifyDoctorEmail,
 );
 
@@ -32,17 +39,19 @@ router.post(
 router.patch(
 	"/approve-doctor",
 	auth(Role.ADMIN, Role.SUPER_ADMIN),
+	validateRequest(ApproveDoctorZodSchema),
 	DoctorController.aproveDoctorApplication,
 );
 router.get(
 	"/all-doctors",
 	auth(Role.ADMIN, Role.SUPER_ADMIN),
+	validateQuery(GetAllDoctorsQueryZodSchema),
 	DoctorController.getAllDoctors,
 );
 router.patch(
 	"/update-doctor-profile",
 	auth(Role.DOCTOR),
-	upload.single("profilePicture"),
+	uploadImage.single("profilePicture"),
 	validateRequest(UpdateDoctorProfileZodSchema),
 	DoctorController.updateDoctorProfile,
 );

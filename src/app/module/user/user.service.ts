@@ -1,6 +1,8 @@
-import type { UploadApiResponse } from "cloudinary";
 import httpStatus from "http-status";
-import { cloudinaryConfig } from "../../lib/cloudinary";
+import {
+	safeDestroyCloudinaryAsset,
+	uploadBufferToCloudinary,
+} from "../../lib/cloudinary";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utils/AppError";
 
@@ -9,43 +11,34 @@ const uploadProfileImage = async (buffer: Buffer, userId: string) => {
 		where: { id: userId },
 		select: { imagePublicId: true, imageUrl: true },
 	});
-	const cloudinaryResult = await new Promise<UploadApiResponse>(
-		(resolve, reject) => {
-			cloudinaryConfig.uploader
-				.upload_stream(
-					{
-						resource_type: "auto",
-					},
-					(error, result) => {
-						if (error) {
-							return reject(error);
-						}
-						if (!result) {
-							return reject(
-								new AppError(
-									httpStatus.INTERNAL_SERVER_ERROR,
-									"Upload failed: no result returned",
-								),
-							);
-						}
-						resolve(result);
-					},
-				)
-				.end(buffer);
-		},
-	);
-
-	const updatedUser = await prisma.user.update({
-		where: { id: userId },
-		data: {
-			imageUrl: cloudinaryResult.secure_url,
-			imagePublicId: cloudinaryResult.public_id,
-		},
-	});
-	if (currentUser?.imagePublicId && currentUser?.imageUrl) {
-		await cloudinaryConfig.uploader.destroy(currentUser.imagePublicId);
+	if (!currentUser) {
+		throw new AppError(httpStatus.NOT_FOUND, "User not found");
 	}
-	return updatedUser;
+
+	const cloudinaryResult = await uploadBufferToCloudinary(buffer, {
+		resource_type: "image",
+		folder: "ph-healthcare/profile-images",
+	});
+
+	try {
+		const updatedUser = await prisma.user.update({
+			where: { id: userId },
+			data: {
+				imageUrl: cloudinaryResult.secure_url,
+				imagePublicId: cloudinaryResult.public_id,
+			},
+			omit: {
+				password: true,
+			},
+		});
+		if (currentUser.imagePublicId && currentUser.imageUrl) {
+			await safeDestroyCloudinaryAsset(currentUser.imagePublicId, "image");
+		}
+		return updatedUser;
+	} catch (error) {
+		await safeDestroyCloudinaryAsset(cloudinaryResult.public_id, "image");
+		throw error;
+	}
 };
 
 export const UserService = {

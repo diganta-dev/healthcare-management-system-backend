@@ -1,13 +1,20 @@
 import { Router } from "express";
-import { PaymentController } from "./payment.controller";
-import { auth } from "../../middleware/checkAuth";
 import { Role } from "../../../generated/prisma/enums";
+import { auth } from "../../middleware/checkAuth";
+import { PaymentController } from "./payment.controller";
 
 const router = Router();
+
+router.get("/my-payments", auth(Role.PATIENT), PaymentController.getMyPayments);
 router.get(
 	"/my-payment/:paymentId",
 	auth(Role.PATIENT, Role.ADMIN, Role.SUPER_ADMIN),
 	PaymentController.getMypayment,
+);
+router.get(
+	"/:paymentId/invoice",
+	auth(Role.PATIENT, Role.DOCTOR, Role.ADMIN, Role.SUPER_ADMIN),
+	PaymentController.downloadInvoicePdf,
 );
 router.get(
 	"/",

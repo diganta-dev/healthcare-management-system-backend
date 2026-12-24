@@ -5,52 +5,120 @@ import {
 	isSameDay,
 	startOfDay,
 } from "date-fns";
+import httpStatus from "http-status";
+import {
+	DoctorVerificationStatus,
+	Role,
+	ScheduleStatus,
+} from "../../../generated/prisma/enums";
+import type { scheduleWhereInput } from "../../../generated/prisma/models";
+import type { IQuery } from "../../interfaces/global.interface";
 import { prisma } from "../../lib/prisma";
+import type { RequestUser } from "../../middleware/checkAuth";
 import { AppError } from "../../utils/AppError";
 import type {
 	ICreateSchedulePayload,
 	IUpdateSchedulePayload,
 } from "./schedule.interface";
-import httpStatus from "http-status";
-import type { RequestUser } from "../../middleware/checkAuth";
-import type { IQuery } from "../../interfaces/global.interface";
-import type { scheduleWhereInput } from "../../../generated/prisma/models";
-import { ScheduleStatus } from "../../../generated/prisma/enums";
 
-const createSchedule = async (
-	payload: ICreateSchedulePayload,
-	doctorId: string,
-) => {
-	const doctor = await prisma.doctor.findUnique({
-		where: {
-			userId: doctorId,
-		},
-	});
-	if (!doctor) {
-		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
-	}
-	if (isSameDay(payload.startDateTime, payload.endDateTime) === false) {
+const MINUTES_ALLOCATED_PER_SLOT = 20;
+
+const isAdminRole = (role: Role) =>
+	role === Role.ADMIN || role === Role.SUPER_ADMIN;
+
+const parsePagination = (query: IQuery) => {
+	const rawLimit = query.limit ? Number(query.limit) : 10;
+	const rawPage = query.page ? Number(query.page) : 1;
+	const limit =
+		Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 10;
+	const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+	return { page, limit, skip: (page - 1) * limit };
+};
+
+const validateTimeWindow = (startDateTime: Date, endDateTime: Date): number => {
+	if (!isSameDay(startDateTime, endDateTime)) {
 		throw new AppError(
 			httpStatus.BAD_REQUEST,
 			"Start date time and end date time must be on the same day",
 		);
 	}
-	if (isAfter(payload.startDateTime, payload.endDateTime)) {
+	if (!isAfter(endDateTime, startDateTime)) {
 		throw new AppError(
 			httpStatus.BAD_REQUEST,
 			"Start date time must be before end date time",
 		);
 	}
-	const startOftheDay = startOfDay(payload.startDateTime);
-	const startofTheNextDay = addDays(startOftheDay, 1);
+	const durationInMinutes = differenceInMinutes(endDateTime, startDateTime);
+	const totalSlots = Math.floor(durationInMinutes / MINUTES_ALLOCATED_PER_SLOT);
+	if (totalSlots < 1) {
+		throw new AppError(
+			httpStatus.BAD_REQUEST,
+			`Schedule duration must be at least ${MINUTES_ALLOCATED_PER_SLOT} minutes`,
+		);
+	}
+	return totalSlots;
+};
+
+const doctorPublicSelect = {
+	id: true,
+	userId: true,
+	name: true,
+	email: true,
+	specialization: true,
+	contactNumber: true,
+} as const;
+
+const createSchedule = async (
+	payload: ICreateSchedulePayload,
+	user: RequestUser,
+) => {
+	let doctor = null;
+	if (isAdminRole(user.role)) {
+		if (!payload.doctorId) {
+			throw new AppError(
+				httpStatus.BAD_REQUEST,
+				"doctorId is required when an admin creates a schedule",
+			);
+		}
+		doctor = await prisma.doctor.findUnique({
+			where: { id: payload.doctorId },
+		});
+	} else {
+		doctor = await prisma.doctor.findUnique({
+			where: { userId: user.userId },
+		});
+	}
+
+	if (!doctor || doctor.isDeleted) {
+		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
+	}
+	if (doctor.verificationStatus !== DoctorVerificationStatus.APPROVED) {
+		throw new AppError(
+			httpStatus.FORBIDDEN,
+			"Only approved doctors can create schedules",
+		);
+	}
+	if (!isAfter(payload.startDateTime, new Date())) {
+		throw new AppError(
+			httpStatus.BAD_REQUEST,
+			"Schedule start time must be in the future",
+		);
+	}
+
+	const totalSlots = validateTimeWindow(
+		payload.startDateTime,
+		payload.endDateTime,
+	);
+	const startOfTheDay = startOfDay(payload.startDateTime);
+	const startOfTheNextDay = addDays(startOfTheDay, 1);
 
 	const existingScheduleOnSameDate = await prisma.schedule.findFirst({
 		where: {
 			doctorId: doctor.id,
 			isDeleted: false,
 			startDateTime: {
-				gte: startOftheDay,
-				lt: startofTheNextDay,
+				gte: startOfTheDay,
+				lt: startOfTheNextDay,
 			},
 		},
 	});
@@ -62,115 +130,42 @@ const createSchedule = async (
 		);
 	}
 
-	const durationInMinutes = differenceInMinutes(
-		payload.endDateTime,
-		payload.startDateTime,   
-	);
-	const MINUTES_ALLOCATED_PER_SLOT = 20;
-	const totalSlots = Math.floor(durationInMinutes / MINUTES_ALLOCATED_PER_SLOT);
-	const schedule = await prisma.schedule.create({
+	return prisma.schedule.create({
 		data: {
 			startDateTime: payload.startDateTime,
 			endDateTime: payload.endDateTime,
 			meetingLink: payload.meetingLink,
 			doctorId: doctor.id,
-			totalSlots: totalSlots,
+			totalSlots,
 			availableSlots: totalSlots,
 		},
 		include: {
-			doctor: true,
+			doctor: { select: doctorPublicSelect },
 		},
 	});
-	return schedule;
 };
 
-const getMySchedule = async (query: IQuery, user: RequestUser) => {
-	const doctor = await prisma.doctor.findUnique({
-		where: {
-			userId: user.userId,
-		},
-	});
-	if (!doctor) {
-		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
-	}
-	const limit = query.limit ? Number(query.limit) : 10;
-	const page = query.page ? Number(query.page) : 1;
-	const skip = (page - 1) * limit;
-	const andConditions: scheduleWhereInput[] = [
-		{
-			doctorId: doctor.id,
-		},
-		{
-			isDeleted: false,
-		},
-	];
-	if (query.status) {
-		andConditions.push({
-			status: query.status,
-		});
-	}
-	const schedules = await prisma.schedule.findMany({
-		where: {
-			AND: andConditions.length > 0 ? andConditions : undefined,
-		},
-		take: limit,
-		skip: skip,
-		orderBy: {
-			startDateTime: "desc",
-		},
-		include: {
-			appointments: {
-				include: {
-					patient: true,
-				},
-			},
-		},
-	});
-
-	const total = await prisma.schedule.count({
-		where: {
-			AND: andConditions,
-		},
-	});
-	return {
-		data: schedules,
-		total,
-		page,
-		limit,
-		tatalPages: Math.ceil(total / limit),
-	};
-};
-
-const getAllSchedules = async (query: IQuery, user: RequestUser) => {
-	const doctor = await prisma.doctor.findUnique({
-		where: {
-			userId: user.userId,
-		},
-	});
-	if (!doctor) {
-		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
-	}
-	const limit = query.limit ? Number(query.limit) : 10;
-	const page = query.page ? Number(query.page) : 1;
-	const skip = (page - 1) * limit;
+const getAllSchedules = async (query: IQuery) => {
+	const { page, limit, skip } = parsePagination(query);
 
 	const andConditions: scheduleWhereInput[] = [];
-	if (query.doctorId) {
+	if (query.isDeleted !== undefined) {
 		andConditions.push({
-			doctorId: query.doctorId,
+			isDeleted: query.isDeleted === "true",
 		});
+	} else {
+		andConditions.push({ isDeleted: false });
+	}
+	if (query.doctorId) {
+		andConditions.push({ doctorId: query.doctorId });
 	}
 	if (query.email) {
 		andConditions.push({
-			doctor: {
-				email: query.email,
-			},
+			doctor: { email: String(query.email).trim().toLowerCase() },
 		});
 	}
 	if (query.status) {
-		andConditions.push({
-			status: query.status,
-		});
+		andConditions.push({ status: query.status as ScheduleStatus });
 	}
 	if (query.searchTerm) {
 		andConditions.push({
@@ -185,57 +180,135 @@ const getAllSchedules = async (query: IQuery, user: RequestUser) => {
 			},
 		});
 	}
-	const schedules = await prisma.schedule.findMany({
-		where: {
-			AND: andConditions.length > 0 ? andConditions : undefined,
-		},
-		take: limit,
-		skip: skip,
-		orderBy: {
-			startDateTime: "desc",
-		},
-		include: {
-			appointments: {
-				include: {
-					patient: true,
+
+	const whereCondition: scheduleWhereInput = { AND: andConditions };
+	const [schedules, total] = await Promise.all([
+		prisma.schedule.findMany({
+			where: whereCondition,
+			take: limit,
+			skip,
+			orderBy: { startDateTime: "desc" },
+			include: {
+				appointments: {
+					include: {
+						patient: {
+							select: { id: true, name: true, email: true, contactNumber: true },
+						},
+					},
 				},
+				doctor: { select: doctorPublicSelect },
 			},
-			doctor: true,
-		},
-	});
-	const total = await prisma.schedule.count({
-		where: {
-			AND: andConditions,
-		},
-	});
+		}),
+		prisma.schedule.count({ where: whereCondition }),
+	]);
 
 	return {
 		data: schedules,
-		total,
-		page,
-		limit,
-		tatalPages: Math.ceil(total / limit),
+		meta: {
+			page,
+			limit,
+			total,
+			totalPages: Math.ceil(total / limit),
+		},
 	};
 };
-const getScheduleById = async (scheduleId: string) => {
-	const schedule = await prisma.schedule.findUnique({
-		where: {
-			id: scheduleId,
+
+const getMySchedule = async (query: IQuery, user: RequestUser) => {
+	if (isAdminRole(user.role)) {
+		return getAllSchedules(query);
+	}
+
+	const doctor = await prisma.doctor.findUnique({
+		where: { userId: user.userId },
+	});
+	if (!doctor) {
+		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
+	}
+	const { page, limit, skip } = parsePagination(query);
+
+	const andConditions: scheduleWhereInput[] = [
+		{ doctorId: doctor.id },
+		{ isDeleted: false },
+	];
+	if (query.status) {
+		andConditions.push({ status: query.status as ScheduleStatus });
+	}
+
+	const whereCondition: scheduleWhereInput = { AND: andConditions };
+	const [schedules, total] = await Promise.all([
+		prisma.schedule.findMany({
+			where: whereCondition,
+			take: limit,
+			skip,
+			orderBy: { startDateTime: "desc" },
+			include: {
+				appointments: {
+					include: {
+						patient: {
+							select: { id: true, name: true, email: true, contactNumber: true },
+						},
+					},
+				},
+			},
+		}),
+		prisma.schedule.count({ where: whereCondition }),
+	]);
+
+	return {
+		data: schedules,
+		meta: {
+			page,
+			limit,
+			total,
+			totalPages: Math.ceil(total / limit),
 		},
+	};
+};
+
+const getScheduleById = async (scheduleId: string, user: RequestUser) => {
+	const schedule = await prisma.schedule.findUnique({
+		where: { id: scheduleId },
 		include: {
-			doctor: true,
+			doctor: { select: doctorPublicSelect },
 			appointments: {
 				include: {
-					patient: true,
+					patient: {
+						select: { id: true, name: true, email: true, contactNumber: true },
+					},
 				},
 			},
 		},
 	});
-	if (!schedule) {
+	if (!schedule || schedule.isDeleted) {
 		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
 	}
-	if (schedule.isDeleted) {
+	if (user.role === Role.DOCTOR && schedule.doctor.userId !== user.userId) {
+		throw new AppError(
+			httpStatus.FORBIDDEN,
+			"You are not authorized to view this schedule",
+		);
+	}
+	return schedule;
+};
+
+const getAuthorizedSchedule = async (scheduleId: string, user: RequestUser) => {
+	const schedule = await prisma.schedule.findUnique({
+		where: { id: scheduleId },
+		include: {
+			doctor: { select: { id: true, userId: true } },
+		},
+	});
+	if (!schedule || schedule.isDeleted) {
 		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
+	}
+	if (
+		!isAdminRole(user.role) &&
+		schedule.doctor.userId !== user.userId
+	) {
+		throw new AppError(
+			httpStatus.FORBIDDEN,
+			"You are not authorized to modify this schedule",
+		);
 	}
 	return schedule;
 };
@@ -243,226 +316,119 @@ const getScheduleById = async (scheduleId: string) => {
 const updateSchedule = async (
 	scheduleId: string,
 	payload: IUpdateSchedulePayload,
-	doctorId: string,
+	user: RequestUser,
 ) => {
-	const doctor = await prisma.doctor.findUnique({
-		where: {
-			userId: doctorId,
-		},
-	});
-	if (!doctor) {
-		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
-	}
-	const schedule = await prisma.schedule.findUnique({
-		where: {
-			id: scheduleId,
-			doctorId: doctor.id,
-		},
-	});
-	if (!schedule) {
-		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
-	}
-	if (schedule.doctorId !== doctor.id) {
-		throw new AppError(
-			httpStatus.FORBIDDEN,
-			"You are not authorized to update this schedule",
-		);
-	}
-	if (schedule.isDeleted) {
-		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
-	}
-	if (
-		schedule.status === ScheduleStatus.PUBLISHED &&
-		schedule.availableSlots !== schedule.totalSlots
-	) {
-		throw new AppError(
-			httpStatus.BAD_REQUEST,
-			"Cannot update a published schedule and appointments have been booked",
-		);
-	}
-	if (
-		payload.startDateTime &&
-		payload.endDateTime &&
-		isAfter(payload.startDateTime, payload.endDateTime)
-	) {
-		throw new AppError(
-			httpStatus.BAD_REQUEST,
-			"Start date time must be before end date time",
-		);
-	}
-	if (
-		payload.startDateTime &&
-		payload.endDateTime &&
-		isSameDay(payload.startDateTime, payload.endDateTime) === false
-	) {
-		throw new AppError(
-			httpStatus.BAD_REQUEST,
-			"Start date time and end date time must be on the same day",
-		);
-	}
-	payload.meetingLink = payload.meetingLink || schedule.meetingLink!;
-	payload.startDateTime = payload.startDateTime || schedule.startDateTime;
-	payload.endDateTime = payload.endDateTime || schedule.endDateTime;
-	const startOftheDay = startOfDay(payload.startDateTime);
-	const startofTheNextDay = addDays(startOftheDay, 1);
+	const schedule = await getAuthorizedSchedule(scheduleId, user);
 
-	const existingScheduleOnSameDate = await prisma.schedule.findFirst({
-		where: {
-			doctorId: doctor.id,
-			isDeleted: false,
-			startDateTime: {
-				gte: startOftheDay,
-				lt: startofTheNextDay,
+	const isBooked = schedule.availableSlots !== schedule.totalSlots;
+	const isChangingTime =
+		payload.startDateTime !== undefined || payload.endDateTime !== undefined;
+
+	if (isBooked && isChangingTime) {
+		throw new AppError(
+			httpStatus.BAD_REQUEST,
+			"Cannot change time range after appointments have been booked",
+		);
+	}
+
+	const nextStart = payload.startDateTime ?? schedule.startDateTime;
+	const nextEnd = payload.endDateTime ?? schedule.endDateTime;
+	const nextMeetingLink = payload.meetingLink ?? schedule.meetingLink;
+
+	let totalSlots = schedule.totalSlots;
+	let availableSlots = schedule.availableSlots;
+
+	if (isChangingTime) {
+		totalSlots = validateTimeWindow(nextStart, nextEnd);
+		availableSlots = totalSlots;
+
+		const startOfTheDay = startOfDay(nextStart);
+		const startOfTheNextDay = addDays(startOfTheDay, 1);
+
+		const existingScheduleOnSameDate = await prisma.schedule.findFirst({
+			where: {
+				id: { not: schedule.id },
+				doctorId: schedule.doctorId,
+				isDeleted: false,
+				startDateTime: {
+					gte: startOfTheDay,
+					lt: startOfTheNextDay,
+				},
 			},
-		},
-	});
+		});
 
-	if (existingScheduleOnSameDate) {
-		throw new AppError(
-			httpStatus.CONFLICT,
-			"Schedule already exists for the selected date",
-		);
+		if (existingScheduleOnSameDate) {
+			throw new AppError(
+				httpStatus.CONFLICT,
+				"Schedule already exists for the selected date",
+			);
+		}
 	}
 
-	const durationInMinutes = differenceInMinutes(
-		payload.endDateTime,
-		payload.startDateTime,
-	);
-	const MINUTES_ALLOCATED_PER_SLOT = 20;
-	const totalSlots = Math.floor(durationInMinutes / MINUTES_ALLOCATED_PER_SLOT);
-
-	const updatedSchedule = await prisma.schedule.update({
-		where: {
-			id: schedule.id,
-			doctorId: doctor.id,
-		},
+	return prisma.schedule.update({
+		where: { id: schedule.id },
 		data: {
-			meetingLink: payload.meetingLink,
-			startDateTime: payload.startDateTime,
-			endDateTime: payload.endDateTime,
-			totalSlots: totalSlots,
-			availableSlots: totalSlots,
+			meetingLink: nextMeetingLink,
+			startDateTime: nextStart,
+			endDateTime: nextEnd,
+			totalSlots,
+			availableSlots,
 		},
 		include: {
 			doctor: {
-				select: {
-					name: true,
-					email: true,
-					contactNumber: true,
-				},
+				select: { name: true, email: true, contactNumber: true },
 			},
 		},
 	});
-	return updatedSchedule;
 };
 
-const publishSchedule = async (scheduleId: string, doctorId: string) => {
-	const doctor = await prisma.doctor.findUnique({
-		where: {
-			userId: doctorId,
-		},
-	});
-	if (!doctor) {
-		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
-	}
-	const schedule = await prisma.schedule.findUnique({
-		where: {
-			id: scheduleId,
-			doctorId: doctor.id,
-		},
-	});
-	if (!schedule) {
-		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
-	}
-	if (schedule.doctorId !== doctor.id) {
-		throw new AppError(
-			httpStatus.FORBIDDEN,
-			"You are not authorized to publish this schedule",
-		);
-	}
-	if (schedule.isDeleted) {
-		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
-	}
+const publishSchedule = async (scheduleId: string, user: RequestUser) => {
+	const schedule = await getAuthorizedSchedule(scheduleId, user);
 	if (schedule.status === ScheduleStatus.PUBLISHED) {
 		throw new AppError(httpStatus.BAD_REQUEST, "Schedule is already published");
 	}
-	const publishedSchedule = await prisma.schedule.update({
-		where: {
-			id: schedule.id,
-			doctorId: doctor.id,
-		},
-		data: {
-			status: ScheduleStatus.PUBLISHED,
-		},
+	return prisma.schedule.update({
+		where: { id: schedule.id },
+		data: { status: ScheduleStatus.PUBLISHED },
 		include: {
 			doctor: {
-				select: {
-					name: true,
-					email: true,
-					contactNumber: true,
-				},
+				select: { name: true, email: true, contactNumber: true },
 			},
 		},
 	});
-	return publishedSchedule;
 };
-const deleteSchedule = async (scheduleId: string, doctorId: string) => {
-	const doctor = await prisma.doctor.findUnique({
-		where: {
-			userId: doctorId,
-		},
-	});
-	if (!doctor) {
-		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
-	}
-	const schedule = await prisma.schedule.findUnique({
-		where: {
-			id: scheduleId,
-			doctorId: doctor.id,
-		},
-	});
-	if (!schedule) {
-		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
-	}
-	if (schedule.doctorId !== doctor.id) {
-		throw new AppError(
-			httpStatus.FORBIDDEN,
-			"You are not authorized to delete this schedule",
-		);
-	}
+
+const deleteSchedule = async (scheduleId: string, user: RequestUser) => {
+	const schedule = await getAuthorizedSchedule(scheduleId, user);
 	if (
 		schedule.status === ScheduleStatus.PUBLISHED &&
 		schedule.availableSlots !== schedule.totalSlots
 	) {
 		throw new AppError(
 			httpStatus.BAD_REQUEST,
-			"Cannot delete a published schedule and appointments have been booked",
+			"Cannot delete a published schedule after appointments have been booked",
 		);
 	}
-	if (schedule.isDeleted) {
-		throw new AppError(httpStatus.NOT_FOUND, "Schedule not found");
-	}
-	const deletedSchedule = await prisma.schedule.update({
-		where: {
-			id: schedule.id,
-			doctorId: doctor.id,
-		},
+	return prisma.schedule.update({
+		where: { id: schedule.id },
 		data: {
 			isDeleted: true,
 			deletedAt: new Date(),
 		},
 		include: {
 			doctor: {
-				select: {
-					name: true,
-					email: true,
-					contactNumber: true,
-				},
+				select: { name: true, email: true, contactNumber: true },
 			},
 		},
 	});
-	return deletedSchedule;
 };
+
+const ALLOWED_TODAY_SORT_FIELDS = new Set([
+	"startDateTime",
+	"endDateTime",
+	"createdAt",
+	"availableSlots",
+]);
 
 const getToDaySchedules = async (query: IQuery) => {
 	if (!query.doctorId) {
@@ -470,73 +436,68 @@ const getToDaySchedules = async (query: IQuery) => {
 	}
 	const doctor = await prisma.doctor.findFirst({
 		where: {
-			OR: [
-				{ id: query.doctorId },
-				{ userId: query.doctorId },
-			],
+			OR: [{ id: query.doctorId }, { userId: query.doctorId }],
 		},
 	});
 	if (!doctor) {
 		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
 	}
-	const limit = query.limit ? Number(query.limit) : 10;
-	const page = query.page ? Number(query.page) : 1;
-	const skip = (page - 1) * limit;
-	const sortOrder = query.sortOrder ? query.sortOrder : "desc";
-	const sortBy = query.sortBy ? query.sortBy : "startDateTime";
+	const { page, limit, skip } = parsePagination(query);
+	const sortOrder = query.sortOrder === "asc" ? "asc" : "desc";
+	const sortBy =
+		query.sortBy && ALLOWED_TODAY_SORT_FIELDS.has(query.sortBy)
+			? query.sortBy
+			: "startDateTime";
+
 	const now = new Date();
 	const startOfToday = startOfDay(now);
 	const endOfToday = addDays(startOfToday, 1);
-	const andConditions: scheduleWhereInput[] = [
-		{
-			doctorId: doctor.id,
-		},
-		{
-			isDeleted: false,
-		},
-		{
-			status: ScheduleStatus.PUBLISHED,
-		},
-		{
-			startDateTime: {
-				gte: startOfToday,
-				lt: endOfToday,
-				
-			},
-			endDateTime: {
-				gt: now,
-			},
-		},
-		{
-			availableSlots: {
-				gt: 0,
-			},
-		},
-	];
 
-	const schedules = await prisma.schedule.findMany({
-		where: {
-			AND: andConditions,
-		},
-		take: limit,
-		skip: skip,
-		orderBy: {
-			[sortBy]: sortOrder,
-		},
-	});
+	const whereCondition: scheduleWhereInput = {
+		AND: [
+			{ doctorId: doctor.id },
+			{ isDeleted: false },
+			{ status: ScheduleStatus.PUBLISHED },
+			{
+				startDateTime: {
+					gte: startOfToday,
+					lt: endOfToday,
+					gt: now,
+				},
+			},
+			{ availableSlots: { gt: 0 } },
+		],
+	};
 
-	const total = await prisma.schedule.count({
-		where: {
-			AND: andConditions,
-		},
-	});
+	const [schedules, total] = await Promise.all([
+		prisma.schedule.findMany({
+			where: whereCondition,
+			take: limit,
+			skip,
+			orderBy: { [sortBy]: sortOrder },
+			select: {
+				id: true,
+				doctorId: true,
+				startDateTime: true,
+				endDateTime: true,
+				totalSlots: true,
+				availableSlots: true,
+				status: true,
+				createdAt: true,
+				updatedAt: true,
+			},
+		}),
+		prisma.schedule.count({ where: whereCondition }),
+	]);
 
 	return {
 		data: schedules,
-		total,
-		page,
-		limit,
-		totalPages: Math.ceil(total / limit),
+		meta: {
+			page,
+			limit,
+			total,
+			totalPages: Math.ceil(total / limit),
+		},
 	};
 };
 

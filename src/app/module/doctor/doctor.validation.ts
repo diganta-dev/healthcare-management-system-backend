@@ -129,15 +129,49 @@ export const UpdateDoctorProfileZodSchema = z.object({
 		.optional(),
 });
 
-// ── Public doctor list query schema ────────────────────────────────────────────
-export const GetPublicDoctorListZodSchema = z.object({
+export const VerifyDoctorEmailZodSchema = z.object({
+	email: z
+		.email("Please provide a valid email address")
+		.transform((v) => v.trim().toLowerCase()),
+	otp: z.string().trim().length(6, "OTP must be 6 digits"),
+});
+
+export const ApproveDoctorZodSchema = z
+	.object({
+		doctorId: z.string().uuid("doctorId must be a valid UUID"),
+		verificationStatus: z.enum(["APPROVED", "REJECTED"]),
+		rejectionReason: z.string().trim().max(500).optional().default(""),
+	})
+	.refine(
+		(data) =>
+			data.verificationStatus !== "REJECTED" || data.rejectionReason.length > 0,
+		{
+			message:
+				"Rejection reason is required when rejecting a doctor application",
+			path: ["rejectionReason"],
+		},
+	);
+
+const positivePageSchema = z
+	.string()
+	.regex(/^[1-9]\d*$/, "page must be a positive integer starting from 1")
+	.optional();
+
+const boundedLimitSchema = z
+	.string()
+	.regex(/^[1-9]\d*$/, "limit must be a positive integer")
+	.refine((v) => Number(v) <= 100, "limit must not exceed 100")
+	.optional();
+
+export const GetAllDoctorsQueryZodSchema = z.object({
 	searchTerm: z.string().trim().max(100).optional(),
 	specialization: z.string().trim().max(100).optional(),
 	address: z.string().trim().max(255).optional(),
 	qualifications: z.string().trim().max(200).optional(),
+	verificationStatus: z.enum(["PENDING", "APPROVED", "REJECTED"]).optional(),
 	experienceYears: z
 		.string()
-		.regex(/^\d+$/, "experienceYears must be a positive integer")
+		.regex(/^\d+$/, "experienceYears must be a non-negative integer")
 		.optional(),
 	minConsultationFee: z
 		.string()
@@ -147,11 +181,42 @@ export const GetPublicDoctorListZodSchema = z.object({
 		.string()
 		.regex(/^\d+(\.\d{1,2})?$/, "maxConsultationFee must be a valid number")
 		.optional(),
-	page: z.string().regex(/^\d+$/, "page must be a positive integer").optional(),
-	limit: z
-		.string()
-		.regex(/^\d+$/, "limit must be a positive integer")
+	isDeleted: z.enum(["true", "false"]).optional(),
+	page: positivePageSchema,
+	limit: boundedLimitSchema,
+	sortBy: z
+		.enum([
+			"createdAt",
+			"updatedAt",
+			"experienceYears",
+			"consultationFee",
+			"name",
+			"verificationStatus",
+		])
 		.optional(),
+	sortOrder: z.enum(["asc", "desc"]).optional(),
+});
+
+// ── Public doctor list query schema ────────────────────────────────────────────
+export const GetPublicDoctorListZodSchema = z.object({
+	searchTerm: z.string().trim().max(100).optional(),
+	specialization: z.string().trim().max(100).optional(),
+	address: z.string().trim().max(255).optional(),
+	qualifications: z.string().trim().max(200).optional(),
+	experienceYears: z
+		.string()
+		.regex(/^\d+$/, "experienceYears must be a non-negative integer")
+		.optional(),
+	minConsultationFee: z
+		.string()
+		.regex(/^\d+(\.\d{1,2})?$/, "minConsultationFee must be a valid number")
+		.optional(),
+	maxConsultationFee: z
+		.string()
+		.regex(/^\d+(\.\d{1,2})?$/, "maxConsultationFee must be a valid number")
+		.optional(),
+	page: positivePageSchema,
+	limit: boundedLimitSchema,
 	sortBy: z
 		.enum(["createdAt", "experienceYears", "consultationFee", "name"])
 		.optional(),

@@ -1,14 +1,6 @@
-import type { UploadApiResponse } from "cloudinary";
+import bcrypt from "bcryptjs";
+import { addDays, startOfDay } from "date-fns";
 import httpStatus from "http-status";
-import { prisma } from "../../lib/prisma";
-import { cloudinaryConfig } from "../../lib/cloudinary";
-import type {
-	IApproveDoctorPayload,
-	IDoctorPayload,
-	IGetAllDoctorsPayload,
-	IPublicDoctorListPayload,
-	IVerifyDoctorPayload,
-} from "./doctor.interface";
 import {
 	DoctorVerificationStatus,
 	Role,
@@ -17,183 +9,190 @@ import {
 } from "../../../generated/prisma/enums";
 import type { DoctorWhereInput } from "../../../generated/prisma/models";
 import config from "../../config";
-import bcrypt from "bcryptjs";
-import crypto from "crypto";
-
-import ejs from "ejs";
-import path from "path";
-import { transporter } from "../../lib/nodemailer";
+import {
+	safeDestroyCloudinaryAsset,
+	uploadBufferToCloudinary,
+} from "../../lib/cloudinary";
+import { sendEmailSafely } from "../../lib/email";
+import { prisma } from "../../lib/prisma";
+import { emitToRole, emitToUser } from "../../lib/socket";
 import type { RequestUser } from "../../middleware/checkAuth";
 import { AppError } from "../../utils/AppError";
-import { addDays, startOfDay } from "date-fns";
+import {
+	generateOtp,
+	normalizeEmail,
+	storeHashedOtp,
+	verifyHashedOtp,
+} from "../../utils/otp";
 import generateRandomPassword from "../../utils/randomPassword";
-import { redisClient } from "../../lib/redis";
+import type {
+	IApproveDoctorPayload,
+	IDoctorPayload,
+	IGetAllDoctorsPayload,
+	IPublicDoctorListPayload,
+	IVerifyDoctorPayload,
+} from "./doctor.interface";
+
+const OTP_TTL_SECONDS = 5 * 60;
 
 const applyDoctor = async (
 	payload: IDoctorPayload,
 	resume: Express.Multer.File,
 	additionalFiles: Express.Multer.File[],
 ) => {
+	const email = normalizeEmail(payload.user.email);
+
 	const isUserExist = await prisma.user.findUnique({
-		where: {
-			email: payload.user.email,
-		},
+		where: { email },
 	});
 	if (isUserExist) {
 		throw new AppError(httpStatus.CONFLICT, "User Already Exists");
 	}
-	// upload resume to cloudinary
-	const resumeResult = await new Promise<UploadApiResponse>(
-		(resolve, reject) => {
-			cloudinaryConfig.uploader
-				.upload_stream(
-					{
-						resource_type: "auto",
-					},
-					(error, result) => {
-						if (error) {
-							return reject(error);
-						}
-						if (!result) {
-							return reject(
-								new AppError(
-									httpStatus.INTERNAL_SERVER_ERROR,
-									"Upload failed: no result returned",
-								),
-							);
-						}
-						resolve(result);
-					},
-				)
-				.end(resume.buffer);
-		},
-	);
-	// upload additional files to cloudinary
-	const additionalFilesResults = await Promise.all(
-		additionalFiles.map(
-			(file) =>
-				new Promise<UploadApiResponse>((resolve, reject) => {
-					cloudinaryConfig.uploader
-						.upload_stream(
-							{
-								resource_type: "auto",
-							},
-							(error, result) => {
-								if (error) {
-									return reject(error);
-								}
-								if (!result) {
-									return reject(
-										new AppError(
-											httpStatus.INTERNAL_SERVER_ERROR,
-											"Upload failed: no result returned",
-										),
-									);
-								}
-								resolve(result);
-							},
-						)
-						.end(file.buffer);
+
+	const existingLicense = await prisma.doctor.findUnique({
+		where: { licenseNumber: payload.doctor.licenseNumber },
+		select: { id: true },
+	});
+	if (existingLicense) {
+		throw new AppError(
+			httpStatus.CONFLICT,
+			"A doctor with this license number already exists",
+		);
+	}
+
+	const resumeResult = await uploadBufferToCloudinary(resume.buffer, {
+		resource_type: "auto",
+		folder: "ph-healthcare/doctor-resumes",
+	});
+
+	let additionalFilesResults: Awaited<
+		ReturnType<typeof uploadBufferToCloudinary>
+	>[] = [];
+	try {
+		additionalFilesResults = await Promise.all(
+			additionalFiles.map((file) =>
+				uploadBufferToCloudinary(file.buffer, {
+					resource_type: "auto",
+					folder: "ph-healthcare/doctor-documents",
 				}),
-		),
-	);
-	const doctorPassowrd = Math.random().toString(36).slice(-8);
+			),
+		);
+	} catch (error) {
+		await safeDestroyCloudinaryAsset(resumeResult.public_id, "raw");
+		throw error;
+	}
 
+	const doctorPassword = generateRandomPassword(12);
 	const hashedPassword = await bcrypt.hash(
-		doctorPassowrd,
-		Number(config.bcrypt_salt_rounds),
+		doctorPassword,
+		Number(config.bcrypt_salt_rounds) || 10,
 	);
 
-	const doctorApplication = await prisma.user.create({
-		data: {
-			...payload.user,
-			role: Role.DOCTOR,
-			password: hashedPassword,
-			needPasswordChange: true,
-
-			doctors: {
-				create: {
+	const doctorApplication = await (async () => {
+		try {
+			return await prisma.user.create({
+				data: {
 					name: payload.user.name,
-					email: payload.user.email,
-					...payload.doctor,
-					resume: resumeResult.secure_url,
-					resumePublicId: resumeResult.public_id,
-					additionalFiles: additionalFilesResults.map((file) => ({
-						url: file.secure_url,
-						publicId: file.public_id,
-					})),
+					email,
+					role: Role.DOCTOR,
+					password: hashedPassword,
+					needPasswordChange: true,
+					doctors: {
+						create: {
+							name: payload.user.name,
+							email,
+							...payload.doctor,
+							resume: resumeResult.secure_url,
+							resumePublicId: resumeResult.public_id,
+							additionalFiles: additionalFilesResults.map((file) => ({
+								url: file.secure_url,
+								publicId: file.public_id,
+							})),
+						},
+					},
 				},
-			},
-		},
-		include: {
-			doctors: true,
-		},
-	});
+				omit: { password: true },
+				include: {
+					doctors: true,
+				},
+			});
+		} catch (error) {
+			await safeDestroyCloudinaryAsset(resumeResult.public_id, "raw");
+			await Promise.all(
+				additionalFilesResults.map((file) =>
+					safeDestroyCloudinaryAsset(file.public_id, "raw"),
+				),
+			);
+			throw error;
+		}
+	})();
 
-	const otp = crypto.randomInt(100000, 999999).toString();
-	// Here you can send the OTP to the user's email using your preferred email service
-	const expirationSeconds = 5 * 60;
-	const key = `doctor-verify-otp:${payload.user.email}`;
-	await redisClient.set(key, otp, {
-		expiration: {
-			type: "EX",
-			value: expirationSeconds, // 5 minutes in seconds
-		},
-	});
-	console.log(otp);
+	const otp = generateOtp();
+	const key = `doctor-verify-otp:${email}`;
+	await storeHashedOtp(key, otp, OTP_TTL_SECONDS);
 
-	const templatePath = path.join(
-		process.cwd(),
-		"src/app/templates/user-registration-otp.ejs",
-	);
-	const templateData = {
-		name: payload.user.name,
-		otp: otp,
-	};
-	const html = await ejs.renderFile(templatePath, templateData);
-	await transporter.sendMail({
-		from: config.SENDER_EMAIL_USER,
-		to: payload.user.email,
+	if (config.node_env === "development") {
+		console.log(`Doctor OTP for ${email}: ${otp}`);
+	}
+
+	await sendEmailSafely({
+		to: email,
 		subject: "Registration verification",
-		html: html,
+		template: "user-registration-otp.ejs",
+		data: {
+			name: payload.user.name,
+			otp,
+		},
 	});
 
 	return doctorApplication;
 };
 
 const verifyDoctorEmail = async (payload: IVerifyDoctorPayload) => {
-	const { email, otp } = payload;
+	const email = normalizeEmail(payload.email);
+	const { otp } = payload;
+
 	const existingDoctor = await prisma.user.findUnique({
 		where: {
-			email: email,
+			email,
 			role: Role.DOCTOR,
 		},
 	});
-	if (!existingDoctor) {
+	if (
+		!existingDoctor ||
+		existingDoctor.isDeleted ||
+		existingDoctor.status === UserStatus.DELETED
+	) {
 		throw new AppError(
 			httpStatus.NOT_FOUND,
 			"Doctor Application not found,Please apply Again",
 		);
 	}
+	if (existingDoctor.status === UserStatus.BLOCKED) {
+		throw new AppError(httpStatus.FORBIDDEN, "User is blocked");
+	}
 	if (existingDoctor.emailVerified) {
 		throw new AppError(httpStatus.BAD_REQUEST, "Doctor Email Already Verified");
 	}
-	const key = `doctor-verify-otp:${payload.email}`;
-	const storedOtp = await redisClient.get(key);
 
-	if (!storedOtp) {
+	const key = `doctor-verify-otp:${email}`;
+	const otpResult = await verifyHashedOtp(key, otp, OTP_TTL_SECONDS);
+	if (otpResult === "LOCKED") {
+		throw new AppError(
+			httpStatus.TOO_MANY_REQUESTS,
+			"Too many invalid OTP attempts. Please request a new OTP.",
+		);
+	}
+	if (otpResult === "EXPIRED") {
 		throw new AppError(
 			httpStatus.BAD_REQUEST,
 			"OTP expired ,Your Application window has been closed, Please apply again",
 		);
 	}
-
-	if (storedOtp !== otp) {
+	if (otpResult === "INVALID") {
 		throw new AppError(httpStatus.BAD_REQUEST, "Invalid OTP");
 	}
-	await redisClient.del(key); // Delete the OTP from Redis after successful verification
 
-	// If the OTP is valid, update the doctor's email verification status
 	const verifiedDoctorEmail = await prisma.user.update({
 		where: {
 			id: existingDoctor.id,
@@ -215,21 +214,24 @@ const aproveDoctorApplication = async (
 ) => {
 	const { doctorId, verificationStatus, rejectionReason } = payload;
 	const existingDoctor = await prisma.doctor.findUnique({
-		where: {
-			id: doctorId,
-		},
-		include: {
-			user: true, // Include the related user data
-		},
+		where: { id: doctorId },
+		include: { user: true },
 	});
 	if (!existingDoctor) {
 		throw new AppError(httpStatus.NOT_FOUND, "Doctor not found");
 	}
-	if (existingDoctor.isDeleted) {
+	if (
+		existingDoctor.isDeleted ||
+		existingDoctor.user.isDeleted ||
+		existingDoctor.user.status === UserStatus.DELETED
+	) {
 		throw new AppError(
 			httpStatus.BAD_REQUEST,
 			"Doctor Application has been deleted",
 		);
+	}
+	if (existingDoctor.user.status === UserStatus.BLOCKED) {
+		throw new AppError(httpStatus.FORBIDDEN, "Doctor account is blocked");
 	}
 	if (existingDoctor.user.emailVerified === false) {
 		throw new AppError(
@@ -244,6 +246,15 @@ const aproveDoctorApplication = async (
 		);
 	}
 	if (
+		verificationStatus !== DoctorVerificationStatus.APPROVED &&
+		verificationStatus !== DoctorVerificationStatus.REJECTED
+	) {
+		throw new AppError(
+			httpStatus.BAD_REQUEST,
+			"Verification status must be APPROVED or REJECTED",
+		);
+	}
+	if (
 		verificationStatus === DoctorVerificationStatus.REJECTED &&
 		!rejectionReason
 	) {
@@ -253,27 +264,27 @@ const aproveDoctorApplication = async (
 		);
 	}
 	const isApproved = verificationStatus === DoctorVerificationStatus.APPROVED;
-	const randomDoctorPassword = isApproved ? generateRandomPassword(8) : null;
+	const randomDoctorPassword = isApproved ? generateRandomPassword(10) : null;
 	const hashedPassword = randomDoctorPassword
-		? await bcrypt.hash(randomDoctorPassword, Number(config.bcrypt_salt_rounds))
+		? await bcrypt.hash(
+				randomDoctorPassword,
+				Number(config.bcrypt_salt_rounds) || 10,
+			)
 		: null;
 	if (config.node_env === "development" && randomDoctorPassword) {
 		console.log(
 			`Generated password for doctor ${existingDoctor.user.email}: ${randomDoctorPassword}`,
 		);
 	}
-	// Update the doctor's verification status
+
 	const updatedDoctor = await prisma.doctor.update({
-		where: {
-			id: doctorId,
-		},
+		where: { id: doctorId },
 		data: {
 			verificationStatus,
 			rejectionReason:
 				verificationStatus === DoctorVerificationStatus.REJECTED
 					? rejectionReason
 					: null,
-
 			reviewedBy: reviewer.userId,
 			reviewedAt: new Date(),
 			...(hashedPassword
@@ -282,30 +293,40 @@ const aproveDoctorApplication = async (
 		},
 	});
 
-	const templatePath = path.join(
-		process.cwd(),
-		`src/app/templates/${isApproved ? "doctor-approved.ejs" : "doctor-rejected.ejs"}`,
-	);
-	const templateData = {
-		user: {
-			name: existingDoctor.user.name,
-			email: existingDoctor.user.email,
-			password: randomDoctorPassword, // Only include password if approved
-		},
-		doctor: {
-			specialization: existingDoctor.specialization,
-			licenseNumber: existingDoctor.licenseNumber,
-		},
-		reason: rejectionReason || "Required documents could not be verified.",
-	};
-	const html = await ejs.renderFile(templatePath, templateData);
-
-	await transporter.sendMail({
-		from: config.SENDER_EMAIL_USER,
+	await sendEmailSafely({
 		to: existingDoctor.user.email,
 		subject: `Doctor Application ${isApproved ? "Approved" : "Rejected"}`,
-		html: html,
+		template: isApproved ? "doctor-approved.ejs" : "doctor-rejected.ejs",
+		data: {
+			user: {
+				name: existingDoctor.user.name,
+				email: existingDoctor.user.email,
+				password: randomDoctorPassword,
+			},
+			doctor: {
+				specialization: existingDoctor.specialization,
+				licenseNumber: existingDoctor.licenseNumber,
+			},
+			reason: rejectionReason || "Required documents could not be verified.",
+		},
 	});
+
+	const verificationEvent = {
+		doctorId: updatedDoctor.id,
+		verificationStatus: updatedDoctor.verificationStatus,
+		rejectionReason: updatedDoctor.rejectionReason,
+	};
+	emitToUser(
+		existingDoctor.user.id,
+		"doctor:verification-updated",
+		verificationEvent,
+	);
+	emitToRole(Role.ADMIN, "doctor:verification-updated", verificationEvent);
+	emitToRole(
+		Role.SUPER_ADMIN,
+		"doctor:verification-updated",
+		verificationEvent,
+	);
 
 	return updatedDoctor;
 };
@@ -464,16 +485,19 @@ const getAllDoctors = async (query: IGetAllDoctorsPayload) => {
 	};
 };
 const updateDoctorProfile = async (
-	doctorId: string,
-	payload: Partial<IDoctorPayload>,
+	doctorUserId: string,
+	payload: {
+		user?: { name?: string; email?: string };
+		doctor?: Partial<IDoctorPayload["doctor"]>;
+	},
 	profilePicture?: Express.Multer.File,
 ) => {
 	const existingDoctor = await prisma.doctor.findUnique({
 		where: {
-			userId: doctorId, // doctorId here is actually the User's id from JWT
+			userId: doctorUserId,
 		},
 		include: {
-			user: true, // Include the related user data
+			user: true,
 		},
 	});
 	if (!existingDoctor) {
@@ -486,85 +510,96 @@ const updateDoctorProfile = async (
 		);
 	}
 
-	// Upload profile picture to Cloudinary if provided
+	const nextEmail = payload.user?.email
+		? normalizeEmail(payload.user.email)
+		: undefined;
+	if (nextEmail && nextEmail !== existingDoctor.user.email) {
+		const emailTaken = await prisma.user.findUnique({
+			where: { email: nextEmail },
+			select: { id: true },
+		});
+		if (emailTaken) {
+			throw new AppError(httpStatus.CONFLICT, "Email is already in use");
+		}
+	}
+
+	// Upload new profile picture BEFORE deleting the old one
 	let imageUrl: string | undefined;
 	let imagePublicId: string | undefined;
+	const oldPublicId = existingDoctor.user.imagePublicId;
 
 	if (profilePicture) {
-		// Delete old profile picture from Cloudinary if it exists
-		const oldPublicId = existingDoctor.user.imagePublicId;
-		if (oldPublicId) {
-			await cloudinaryConfig.uploader.destroy(oldPublicId);
-		}
-
-		// Upload new profile picture
-		const uploadResult = await new Promise<UploadApiResponse>(
-			(resolve, reject) => {
-				cloudinaryConfig.uploader
-					.upload_stream(
-						{
-							resource_type: "image",
-						},
-						(error, result) => {
-							if (error) return reject(error);
-							if (!result)
-								return reject(
-									new AppError(
-										httpStatus.INTERNAL_SERVER_ERROR,
-										"Profile picture upload failed",
-									),
-								);
-							resolve(result);
-						},
-					)
-					.end(profilePicture.buffer);
-			},
-		);
-
+		const uploadResult = await uploadBufferToCloudinary(profilePicture.buffer, {
+			resource_type: "image",
+			folder: "ph-healthcare/profile-images",
+		});
 		imageUrl = uploadResult.secure_url;
 		imagePublicId = uploadResult.public_id;
 	}
 
-	// Update doctor and user in a transaction
-	const updatedDoctor = await prisma.$transaction(async (tx) => {
-		// Update User imageUrl & imagePublicId if new profile picture uploaded
-		if (imageUrl && imagePublicId) {
-			await tx.user.update({
-				where: { id: existingDoctor.userId },
+	let updatedDoctor: Awaited<ReturnType<typeof prisma.doctor.update>>;
+	try {
+		updatedDoctor = await prisma.$transaction(async (tx) => {
+			const userUpdateData: {
+				imageUrl?: string;
+				imagePublicId?: string;
+				name?: string;
+				email?: string;
+			} = {};
+			if (imageUrl && imagePublicId) {
+				userUpdateData.imageUrl = imageUrl;
+				userUpdateData.imagePublicId = imagePublicId;
+			}
+			if (payload.user?.name !== undefined) {
+				userUpdateData.name = payload.user.name;
+			}
+			if (nextEmail !== undefined) {
+				userUpdateData.email = nextEmail;
+			}
+			if (Object.keys(userUpdateData).length > 0) {
+				await tx.user.update({
+					where: { id: existingDoctor.userId },
+					data: userUpdateData,
+				});
+			}
+
+			return tx.doctor.update({
+				where: { id: existingDoctor.id },
 				data: {
-					imageUrl,
-					imagePublicId,
+					name: payload.user?.name ?? existingDoctor.name,
+					email: nextEmail ?? existingDoctor.email,
+					address: payload.doctor?.address ?? existingDoctor.address,
+					experienceYears:
+						payload.doctor?.experienceYears ?? existingDoctor.experienceYears,
+					licenseNumber:
+						payload.doctor?.licenseNumber ?? existingDoctor.licenseNumber,
+					qualifications:
+						payload.doctor?.qualifications ?? existingDoctor.qualifications,
+					specialization:
+						payload.doctor?.specialization ?? existingDoctor.specialization,
+					bio: payload.doctor?.bio ?? existingDoctor.bio,
+					consultationFee:
+						payload.doctor?.consultationFee ?? existingDoctor.consultationFee,
+					contactNumber:
+						payload.doctor?.contactNumber ?? existingDoctor.contactNumber,
+				},
+				include: {
+					user: {
+						omit: { password: true },
+					},
 				},
 			});
-		}
-
-		return tx.doctor.update({
-			where: { id: existingDoctor.id },
-			data: {
-				name: payload.user?.name || existingDoctor.name,
-				email: payload.user?.email || existingDoctor.email,
-				address: payload.doctor?.address || existingDoctor.address,
-				experienceYears:
-					payload.doctor?.experienceYears || existingDoctor.experienceYears,
-				licenseNumber:
-					payload.doctor?.licenseNumber || existingDoctor.licenseNumber,
-				qualifications:
-					payload.doctor?.qualifications || existingDoctor.qualifications,
-				specialization:
-					payload.doctor?.specialization || existingDoctor.specialization,
-				bio: payload.doctor?.bio || existingDoctor.bio,
-				consultationFee:
-					payload.doctor?.consultationFee || existingDoctor.consultationFee,
-				contactNumber:
-					payload.doctor?.contactNumber || existingDoctor.contactNumber,
-			},
-			include: {
-				user: {
-					omit: { password: true },
-				},
-			},
 		});
-	});
+	} catch (error) {
+		if (imagePublicId) {
+			await safeDestroyCloudinaryAsset(imagePublicId, "image");
+		}
+		throw error;
+	}
+
+	if (imagePublicId && oldPublicId) {
+		await safeDestroyCloudinaryAsset(oldPublicId, "image");
+	}
 
 	return updatedDoctor;
 };
@@ -702,9 +737,6 @@ const getAvailableDoctorToday = async (query: IPublicDoctorListPayload) => {
 					startDateTime: {
 						gte: startOfToday,
 						lt: startOfTomorrow,
-						
-					},
-					endDateTime: {
 						gt: now,
 					},
 				},
@@ -727,6 +759,24 @@ const getAvailableDoctorToday = async (query: IPublicDoctorListPayload) => {
 	if (query.specialization) {
 		andConditions.push({
 			specialization: { contains: query.specialization, mode: "insensitive" },
+		});
+	}
+
+	if (query.address) {
+		andConditions.push({
+			address: { contains: query.address, mode: "insensitive" },
+		});
+	}
+
+	if (query.qualifications) {
+		andConditions.push({
+			qualifications: { contains: query.qualifications, mode: "insensitive" },
+		});
+	}
+
+	if (query.experienceYears) {
+		andConditions.push({
+			experienceYears: { gte: Number(query.experienceYears) },
 		});
 	}
 
@@ -770,9 +820,6 @@ const getAvailableDoctorToday = async (query: IPublicDoctorListPayload) => {
 						startDateTime: {
 							gte: startOfToday,
 							lt: startOfTomorrow,
-							
-						},
-						endDateTime: {
 							gt: now,
 						},
 					},

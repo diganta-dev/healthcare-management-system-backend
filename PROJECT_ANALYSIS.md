@@ -1,5 +1,7 @@
 # PH Healthcare System Backend — Project Analysis & Bug Audit
 
+> **Status Update:** Core bugs, email templates/notifications, upload hardening, medical record upload, downloadable PDF invoices/receipts, domain bug fixes, and Socket.IO real-time updates have since been implemented and verified via static/unit/Socket.IO tests — see [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for current verified status. The sections below preserve the original baseline audit.
+>
 > **Scope & Verification Note:** This analysis is based on a static inspection of every source file, Prisma schema, migration, email template, configuration file, Postman collection, and documentation file in this repository. In this checkout, `node_modules/`, `.env`, and `src/generated/prisma/` are not present, so `tsc`, Biome lint/format, Prisma generation, and runtime tests were **not** executed.
 
 ---

@@ -7,7 +7,6 @@
 		<title>Appointment Confirmation</title>
 	</head>
 
-```
 <body
 	style="
 		margin: 0;
@@ -193,6 +192,33 @@
 										<%= appointmentTime %>
 									</td>
 								</tr>
+
+								<% if (typeof meetingLink !== "undefined" && meetingLink) { %>
+								<tr>
+									<td
+										style="
+											padding: 16px 20px;
+											border-top: 1px solid #e5e7eb;
+											font-size: 14px;
+											font-weight: 600;
+											color: #374151;
+										"
+									>
+										Meeting Link
+									</td>
+
+									<td
+										style="
+											padding: 16px 20px;
+											border-top: 1px solid #e5e7eb;
+											font-size: 14px;
+											color: #2563eb;
+										"
+									>
+										<a href="<%= meetingLink %>" style="color: #2563eb; word-break: break-all;"><%= meetingLink %></a>
+									</td>
+								</tr>
+								<% } %>
 							</table>
 
 							<p
@@ -260,6 +286,5 @@
 		</tr>
 	</table>
 </body>
-```
 
 </html>
