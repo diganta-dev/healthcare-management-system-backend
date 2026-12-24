@@ -1,7 +1,7 @@
 import config from "../config";
 import redisClient from "./redis";
 
-export const getBkashIdToken = async (): Promise<string> => {
+export const getBkashIdToken = async (allowRefresh = true): Promise<string> => {
 	try {
 		const IdTokenKey = "bkash:idToken";
 		const RefreshTokenKey = "bkash:refreshToken";
@@ -12,17 +12,8 @@ export const getBkashIdToken = async (): Promise<string> => {
 		const bkashRefreshToken = await redisClient.get(RefreshTokenKey);
 		const bkashRefreshTokenTTL = await redisClient.ttl(RefreshTokenKey);
 
-		// console.log({
-		//     bkashIdToken,
-		//     bkashIdTokenTTL,
-		//     bkashRefreshToken,
-		//     bkashRefreshTokenTTL
-		// });
-
-		//bkash id token remaining time is less than equal 10 minutes or bkash id is expired
-		// bkash refresh token must exist
-		// bkash refresh token remaining time is more than 10 minutes
 		if (
+			allowRefresh &&
 			(bkashIdTokenTTL <= 600 || !bkashIdToken) &&
 			bkashRefreshToken &&
 			bkashRefreshTokenTTL > 600
@@ -45,44 +36,41 @@ export const getBkashIdToken = async (): Promise<string> => {
 				},
 			);
 			if (!refreshTokenResponse.ok) {
-				throw new Error("Bkash Access Token Grant Failed");
+				throw new Error("Bkash Access Token Refresh Failed");
 			}
 
 			const bkashRefreshTokenResult = await refreshTokenResponse.json();
 
-			// bKash returns HTTP 200 even on failure — check statusCode in body
+			// bKash returns HTTP 200 even on failure — check statusCode and token fields
 			if (
 				bkashRefreshTokenResult.statusCode !== "0000" ||
 				typeof bkashRefreshTokenResult.id_token !== "string" ||
-				!bkashRefreshTokenResult.id_token
+				!bkashRefreshTokenResult.id_token ||
+				typeof bkashRefreshTokenResult.refresh_token !== "string" ||
+				!bkashRefreshTokenResult.refresh_token
 			) {
-				// Stale refresh token — clear it and fall through to fresh grant
 				await redisClient.del(RefreshTokenKey);
 				await redisClient.del(IdTokenKey);
-				// Fall through to fresh grant below (re-call)
-				return getBkashIdToken();
+				return getBkashIdToken(false);
 			}
 
-			bkashIdToken = bkashRefreshTokenResult.id_token as string;
+			const newIdToken: string = bkashRefreshTokenResult.id_token;
+			const newRefreshToken: string = bkashRefreshTokenResult.refresh_token;
 
-			await redisClient.set(IdTokenKey, bkashIdToken, {
+			await redisClient.set(IdTokenKey, newIdToken, {
 				expiration: {
 					type: "EX",
 					value: 60 * 60,
 				},
 			});
-			await redisClient.set(
-				RefreshTokenKey,
-				bkashRefreshTokenResult.refresh_token,
-				{
-					expiration: {
-						type: "EX",
-						value: 60 * 60 * 24 * 28,
-					},
+			await redisClient.set(RefreshTokenKey, newRefreshToken, {
+				expiration: {
+					type: "EX",
+					value: 60 * 60 * 24 * 28,
 				},
-			);
+			});
 
-			return bkashRefreshTokenResult.id_token;
+			return newIdToken;
 		}
 
 		if (bkashIdTokenTTL > 600 && bkashIdToken) {
@@ -111,6 +99,11 @@ export const getBkashIdToken = async (): Promise<string> => {
 		}
 
 		const result = await response.json();
+		if (result.statusCode && result.statusCode !== "0000") {
+			throw new Error(
+				result.statusMessage || "Bkash Access Token Grant Failed",
+			);
+		}
 		if (typeof result.id_token !== "string" || !result.id_token) {
 			throw new Error("Bkash did not return a valid access token");
 		}
@@ -118,19 +111,17 @@ export const getBkashIdToken = async (): Promise<string> => {
 			throw new Error("Bkash did not return a valid refresh token");
 		}
 
-		//bkash id token set
 		await redisClient.set(IdTokenKey, result.id_token, {
 			expiration: {
 				type: "EX",
-				value: 60 * 60, // 1hour
+				value: 60 * 60,
 			},
 		});
 
-		//bkash refresh token set
 		await redisClient.set(RefreshTokenKey, result.refresh_token, {
 			expiration: {
 				type: "EX",
-				value: 60 * 60 * 24 * 28, // 28 days
+				value: 60 * 60 * 24 * 28,
 			},
 		});
 

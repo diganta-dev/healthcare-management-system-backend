@@ -1,16 +1,21 @@
-import type { ZodTypeAny } from "zod";
-import { catchAsync } from "../utils/catchAsync";
 import type { NextFunction, Request, Response } from "express";
+import httpStatus from "http-status";
+import type { ZodTypeAny } from "zod";
+import { AppError } from "../utils/AppError";
+import { catchAsync } from "../utils/catchAsync";
 
 export const validateRequest = (zodSchema: ZodTypeAny) => {
-	return catchAsync(async (req: Request, res: Response, next: NextFunction) => {
+	return catchAsync(async (req: Request, _res: Response, next: NextFunction) => {
 		let payload = req.body ?? {};
 
 		if (typeof req.body?.data === "string") {
 			try {
 				payload = JSON.parse(req.body.data);
-			} catch (err) {
-				throw new Error("Invalid JSON format in data field");
+			} catch {
+				throw new AppError(
+					httpStatus.BAD_REQUEST,
+					"Invalid JSON format in data field",
+				);
 			}
 		}
 
@@ -19,7 +24,7 @@ export const validateRequest = (zodSchema: ZodTypeAny) => {
 			const errorMessages = result.error.issues
 				.map((issue) => issue.message)
 				.join(", ");
-			throw new Error(errorMessages);
+			throw new AppError(httpStatus.BAD_REQUEST, errorMessages);
 		}
 		req.body = result.data;
 		next();

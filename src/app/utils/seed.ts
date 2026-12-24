@@ -3,6 +3,8 @@ import { Role } from "../../generated/prisma/enums";
 import config from "../config";
 import { prisma } from "../lib/prisma";
 
+const getSaltRounds = () => Number(config.bcrypt_salt_rounds) || 10;
+
 export const seedSuperAdmin = async () => {
 	try {
 		const isSuperAdminExists = await prisma.user.findFirst({
@@ -16,7 +18,7 @@ export const seedSuperAdmin = async () => {
 			return;
 		}
 		const name = config.super_admin_name;
-		const email = config.super_admin_email;
+		const email = config.super_admin_email?.trim().toLowerCase();
 		const password = config.super_admin_password;
 		if (!name || !email || !password) {
 			throw new Error(
@@ -24,10 +26,7 @@ export const seedSuperAdmin = async () => {
 			);
 		}
 
-		const hashedPassword = await bcrypt.hash(
-			password,
-			Number(config.bcrypt_salt_rounds),
-		);
+		const hashedPassword = await bcrypt.hash(password, getSaltRounds());
 		const superAdmin = await prisma.user.create({
 			data: {
 				name,
@@ -37,26 +36,23 @@ export const seedSuperAdmin = async () => {
 				needPasswordChange: false,
 				emailVerified: true,
 			},
+			select: { id: true, name: true, email: true, role: true },
 		});
 
-		console.log("Super Admin Created : ", superAdmin);
+		console.log("Super Admin Created:", superAdmin);
 	} catch (error) {
-		console.log("Error Seeding Super Admin : ", error);
-
-		await prisma.user.delete({
-			where: {
-				email: config.super_admin_email,
-			},
-		});
+		console.error("Error Seeding Super Admin:", error);
 	}
 };
 
 export const seedTesterAdmin = async () => {
 	try {
+		const email = config.tester_admin_email?.trim().toLowerCase();
+		if (!email) {
+			throw new Error("Tester Admin email is missing in environment variables");
+		}
 		const isTesterAdminExist = await prisma.user.findUnique({
-			where: {
-				email: config.tester_admin_email,
-			},
+			where: { email },
 		});
 
 		if (isTesterAdminExist) {
@@ -65,19 +61,15 @@ export const seedTesterAdmin = async () => {
 		}
 
 		const name = config.tester_admin_name;
-		const email = config.tester_admin_email;
 		const password = config.tester_admin_password;
 
-		if (!name || !email || !password) {
+		if (!name || !password) {
 			throw new Error(
-				"Tester Admin Name , Email, Password Missing In Env File!!!",
+				"Tester Admin Name, Email, Password Missing In Env File!",
 			);
 		}
 
-		const hashedPassword = await bcrypt.hash(
-			password,
-			Number(config.bcrypt_salt_rounds),
-		);
+		const hashedPassword = await bcrypt.hash(password, getSaltRounds());
 
 		const testerAdmin = await prisma.user.create({
 			data: {
@@ -88,28 +80,25 @@ export const seedTesterAdmin = async () => {
 				needPasswordChange: false,
 				emailVerified: true,
 			},
+			select: { id: true, name: true, email: true, role: true },
 		});
 
-		console.log("Tester Admin Created : ", testerAdmin);
+		console.log("Tester Admin Created:", testerAdmin);
 	} catch (error) {
-		console.log("Error Seeding Tester Admin : ", error);
-
-		await prisma.user.delete({
-			where: {
-				email: config.tester_admin_email,
-			},
-		});
+		console.error("Error Seeding Tester Admin:", error);
 	}
 };
 
-// create tester doctor
-
 export const seedTesterDoctor = async () => {
 	try {
+		const email = config.tester_doctor_email?.trim().toLowerCase();
+		if (!email) {
+			throw new Error(
+				"Tester Doctor email is missing in environment variables",
+			);
+		}
 		const isTesterDoctorExist = await prisma.user.findUnique({
-			where: {
-				email: config.tester_doctor_email,
-			},
+			where: { email },
 		});
 
 		if (isTesterDoctorExist) {
@@ -118,19 +107,15 @@ export const seedTesterDoctor = async () => {
 		}
 
 		const name = config.tester_doctor_name;
-		const email = config.tester_doctor_email;
-		const password = config.tester_admin_password;
+		const password = config.tester_doctor_password;
 
-		if (!name || !email || !password) {
+		if (!name || !password) {
 			throw new Error(
-				"Tester Doctor Name , Email, Password Missing In Env File!!!",
+				"Tester Doctor Name, Email, Password Missing In Env File!",
 			);
 		}
 
-		const hashedPassword = await bcrypt.hash(
-			password,
-			Number(config.bcrypt_salt_rounds),
-		);
+		const hashedPassword = await bcrypt.hash(password, getSaltRounds());
 
 		const testerDoctor = await prisma.user.create({
 			data: {
@@ -151,16 +136,11 @@ export const seedTesterDoctor = async () => {
 					},
 				},
 			},
+			select: { id: true, name: true, email: true, role: true },
 		});
 
-		console.log("Tester Doctor Created : ", testerDoctor);
+		console.log("Tester Doctor Created:", testerDoctor);
 	} catch (error) {
-		console.log("Error Seeding Tester Doctor : ", error);
-
-		await prisma.user.delete({
-			where: {
-				email: config.tester_doctor_email,
-			},
-		});
+		console.error("Error Seeding Tester Doctor:", error);
 	}
 };

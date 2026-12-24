@@ -16,7 +16,6 @@
     "keywords": [],
     "author": "",
     "license": "ISC",
-    
     "dependencies": {
         "@prisma/adapter-pg": "^7.9.1",
         "@prisma/client": "^7.9.1",
@@ -37,6 +36,7 @@
         "pdfkit": "^0.20.2",
         "pg": "^8.22.0",
         "redis": "^6.2.1",
+        "socket.io": "^4.8.4",
         "zod": "^4.4.3"
     },
     "devDependencies": {
@@ -52,6 +52,7 @@
         "@types/pdfkit": "^0.17.6",
         "@types/pg": "^8.20.0",
         "prisma": "^7.10.0",
+        "socket.io-client": "^4.8.4",
         "tsx": "^4.23.1",
         "typescript": "^7.0.2"
     }

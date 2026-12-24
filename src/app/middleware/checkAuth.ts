@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
-import type { JwtPayload } from "jsonwebtoken";
-import type { Role } from "../../generated/prisma/enums";
 import httpStatus from "http-status";
+import type { JwtPayload } from "jsonwebtoken";
+import { type Role, UserStatus } from "../../generated/prisma/enums";
 import config from "../config";
 import { prisma } from "../lib/prisma";
 import { AppError } from "../utils/AppError";
@@ -27,14 +27,12 @@ declare global {
 	}
 }
 
-// auth(Role.ADMIN, Role.USER, Role.Author)
-// auth() => ...requiredRoles => [Role.ADMIN, Role.USER, Role.AUTHOR]
 export const auth = (...requiredRoles: Role[]) => {
-	return catchAsync(async (req: Request, res: Response, next: NextFunction) => {
-		const token = req.cookies.accessToken
+	return catchAsync(async (req: Request, _res: Response, next: NextFunction) => {
+		const token = req.cookies?.accessToken
 			? req.cookies.accessToken
 			: req.headers.authorization?.startsWith("Bearer ")
-				? req.headers.authorization?.split(" ")[1]
+				? req.headers.authorization.split(" ")[1]
 				: req.headers.authorization;
 
 		if (!token) {
@@ -46,41 +44,61 @@ export const auth = (...requiredRoles: Role[]) => {
 
 		const verifiedToken = jwtUtils.verifyToken(token, config.jwt_access_secret);
 
-		if (!verifiedToken.success) {
-			throw new AppError(httpStatus.UNAUTHORIZED, verifiedToken.error);
+		if (!verifiedToken.success || !verifiedToken.data) {
+			throw new AppError(
+				httpStatus.UNAUTHORIZED,
+				verifiedToken.error || "Invalid token",
+			);
 		}
 
-		const { email, name, userId, role } = verifiedToken.data as JwtPayload;
-
-		if (requiredRoles.length && !requiredRoles.includes(role)) {
+		const { userId } = verifiedToken.data as JwtPayload;
+		if (!userId || typeof userId !== "string") {
 			throw new AppError(
-				httpStatus.FORBIDDEN,
-				"Forbidden. You don't have permission to access this resource.",
+				httpStatus.UNAUTHORIZED,
+				"Invalid token payload. Please log in again.",
 			);
 		}
 
 		const user = await prisma.user.findUnique({
 			where: {
 				id: userId,
-				email,
-				name,
-				role,
+			},
+			select: {
+				id: true,
+				email: true,
+				name: true,
+				role: true,
+				status: true,
+				isDeleted: true,
 			},
 		});
 
-		if (!user) {
-			throw new AppError(httpStatus.UNAUTHORIZED, "User not found. Please log in again.");
+		if (!user || user.isDeleted || user.status === UserStatus.DELETED) {
+			throw new AppError(
+				httpStatus.UNAUTHORIZED,
+				"User not found. Please log in again.",
+			);
 		}
 
-		if (user.status === "BLOCKED") {
-			throw new AppError(httpStatus.FORBIDDEN, "Your account has been blocked. Please contact support.");
+		if (user.status === UserStatus.BLOCKED) {
+			throw new AppError(
+				httpStatus.FORBIDDEN,
+				"Your account has been blocked. Please contact support.",
+			);
+		}
+
+		if (requiredRoles.length && !requiredRoles.includes(user.role)) {
+			throw new AppError(
+				httpStatus.FORBIDDEN,
+				"Forbidden. You don't have permission to access this resource.",
+			);
 		}
 
 		req.user = {
-			email,
-			name,
-			userId,
-			role,
+			email: user.email,
+			name: user.name,
+			userId: user.id,
+			role: user.role,
 		};
 
 		next();
